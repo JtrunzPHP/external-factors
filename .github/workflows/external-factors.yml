@@ -6,7 +6,7 @@ on:
 jobs:
   pull:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 80
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
