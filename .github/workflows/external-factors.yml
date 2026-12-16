@@ -6,7 +6,7 @@ on:
 jobs:
   pull:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -17,6 +17,8 @@ jobs:
           python-version: "3.11"
 
       - name: Run the pull
+        env:
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
         run: python pull_external_factors.py
 
       - name: Save the output files
