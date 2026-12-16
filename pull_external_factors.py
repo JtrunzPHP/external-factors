@@ -1,27 +1,37 @@
 #!/usr/bin/env python3
 """
-External factors pull for the healthcare services return drivers study.
+External factors pull for the healthcare services return drivers study. Version 2.
 
-Pulls public data only, with no API keys and no extra packages:
-  1. FRED series (rates, credit, labor, health care labor, prices, policy uncertainty)
+Pulls public data only, with no extra packages:
+  1. Federal Register: every CMS proposed and final rule, with publication dates
   2. CDC national influenza-like illness by week (via the CMU Delphi Epidata API)
-  3. Federal Register: every CMS proposed and final rule, with publication dates
+  3. FRED series (rates, credit, labor, health care labor, prices, policy uncertainty)
+
+What changed from version 1:
+  - FRED is asked without a custom User-Agent. FRED stalls requests from GitHub
+    runners that carry a custom or browser-style User-Agent, which is why every
+    series timed out on the first run.
+  - FRED now runs last, so a FRED problem can no longer block the other sources.
+  - Every file is written as the run goes, so a cancelled run still leaves output.
+  - Short timeouts, and FRED is skipped after three straight failures.
+  - If a repository secret named FRED_API_KEY exists, the official FRED API is used.
 
 Outputs go to the "output" folder:
-  fred_series_long.csv, fred_series_status.csv,
-  cdc_ili_national_weekly.csv,
-  federal_register_cms_rules.csv,
-  run_log.txt
-
-One failed source or series never stops the run. Check run_log.txt and
-fred_series_status.csv to see what came back.
+  federal_register_cms_rules.csv, cdc_ili_national_weekly.csv,
+  fred_series_long.csv, fred_series_status.csv, run_log.txt
 """
 import csv, json, os, sys, time, datetime, urllib.request, urllib.parse, urllib.error
 
 START_YEAR = 2015
 OUT = "output"
-UA = {"User-Agent": "Mozilla/5.0 (external-factors research pull)"}
-LOG = []
+TIMEOUT = 25                 # seconds per request
+FRED_BUDGET = 12 * 60        # seconds allowed for the whole FRED block
+T0 = time.time()
+
+# Header sets to try, in order. None means send no User-Agent header at all,
+# which lets Python identify itself in its default way.
+UA_DEFAULT_FIRST = [None, {"User-Agent": "curl/8.5.0"}]
+UA_NAMED_FIRST = [{"User-Agent": "external-factors-research-pull/2.0"}, None, {"User-Agent": "curl/8.5.0"}]
 
 FRED_SERIES = [
     # id, description, group
@@ -76,90 +86,39 @@ RULE_BUCKETS = [
 
 
 def log(msg):
-    stamp = datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     line = "%s UTC  %s" % (stamp, msg)
     print(line, flush=True)
-    LOG.append(line)
-
-
-def fetch(url, tries=3, pause=3):
-    last = None
-    for i in range(tries):
-        try:
-            req = urllib.request.Request(url, headers=UA)
-            with urllib.request.urlopen(req, timeout=60) as r:
-                return r.read().decode("utf-8", errors="replace")
-        except Exception as e:  # network errors, timeouts, HTTP errors
-            last = e
-            time.sleep(pause * (i + 1))
-    raise RuntimeError("failed after %d tries: %s" % (tries, last))
-
-
-def parse_fred_csv(text, series_id):
-    """Returns a list of (date, value). Raises ValueError if the text is not a FRED csv."""
-    rows = list(csv.reader(text.strip().splitlines()))
-    if len(rows) < 2 or len(rows[0]) < 2:
-        raise ValueError("not a csv")
-    if rows[0][1].strip().upper() != series_id.upper():
-        raise ValueError("unexpected header %r" % rows[0])
-    out = []
-    for r in rows[1:]:
-        if len(r) < 2:
-            continue
-        d, v = r[0].strip(), r[1].strip()
-        if v in ("", "."):
-            continue
-        try:
-            out.append((d, float(v)))
-        except ValueError:
-            continue
-    return out
-
-
-def pull_fred():
-    data, status = [], []
-    for sid, desc, grp in FRED_SERIES:
-        url = "https://fred.stlouisfed.org/graph/fredgraph.csv?" + urllib.parse.urlencode(
-            {"id": sid, "cosd": "%d-01-01" % START_YEAR})
-        try:
-            obs = parse_fred_csv(fetch(url), sid)
-            for d, v in obs:
-                data.append((sid, d, v))
-            status.append((sid, desc, grp, "ok", len(obs), obs[0][0] if obs else "", obs[-1][0] if obs else ""))
-            log("FRED %s: %d observations" % (sid, len(obs)))
-        except Exception as e:
-            status.append((sid, desc, grp, "FAILED: %s" % e, 0, "", ""))
-            log("FRED %s FAILED: %s" % (sid, e))
-        time.sleep(0.6)
-    with open(os.path.join(OUT, "fred_series_long.csv"), "w", newline="") as f:
-        w = csv.writer(f); w.writerow(["series_id", "date", "value"]); w.writerows(data)
-    with open(os.path.join(OUT, "fred_series_status.csv"), "w", newline="") as f:
-        w = csv.writer(f); w.writerow(["series_id", "description", "group", "status", "observations", "first_date", "last_date"]); w.writerows(status)
-
-
-def parse_fluview(text):
-    j = json.loads(text)
-    rows = []
-    for e in j.get("epidata") or []:
-        rows.append((e.get("epiweek"), e.get("wili"), e.get("ili"), e.get("num_ili"), e.get("num_patients"), e.get("release_date")))
-    return j.get("result"), j.get("message"), rows
-
-
-def pull_flu():
-    this_year = datetime.date.today().year
-    url = "https://api.delphi.cmu.edu/epidata/fluview/?" + urllib.parse.urlencode(
-        {"regions": "nat", "epiweeks": "%d01-%d53" % (START_YEAR, this_year)})
     try:
-        result, message, rows = parse_fluview(fetch(url))
-        with open(os.path.join(OUT, "cdc_ili_national_weekly.csv"), "w", newline="") as f:
-            w = csv.writer(f)
-            w.writerow(["epiweek", "weighted_ili_pct", "ili_pct", "ili_visits", "total_visits", "release_date"])
-            w.writerows(rows)
-        log("CDC ILI: %d weeks (api result %s, %s)" % (len(rows), result, message))
-    except Exception as e:
-        log("CDC ILI FAILED: %s" % e)
+        with open(os.path.join(OUT, "run_log.txt"), "a") as f:
+            f.write(line + "\n")
+    except OSError:
+        pass
 
 
+def fetch(url, header_sets, pause=2):
+    """Tries the url once with each header set. Returns the text or raises RuntimeError."""
+    last = None
+    for i, headers in enumerate(header_sets):
+        try:
+            req = urllib.request.Request(url, headers=headers or {})
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                return r.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as e:
+            body = ""
+            try:
+                body = e.read().decode("utf-8", errors="replace")[:160].replace("\n", " ")
+            except Exception:
+                pass
+            last = "HTTP %s %s %s" % (e.code, e.reason, body)
+        except Exception as e:  # timeouts and network errors
+            last = "%s" % e
+        if i < len(header_sets) - 1:
+            time.sleep(pause)
+    raise RuntimeError("no answer after %d attempts: %s" % (len(header_sets), last))
+
+
+# ----------------------------------------------------------------------------- Federal Register
 def bucket(title):
     t = (title or "").lower()
     for label, words in RULE_BUCKETS:
@@ -178,6 +137,14 @@ def parse_fr_page(text):
     return rows, j.get("next_page_url"), j.get("count")
 
 
+def write_fr(rows):
+    with open(os.path.join(OUT, "federal_register_cms_rules.csv"), "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(["publication_date", "type", "payment_system", "title", "document_number", "url",
+                    "comments_close_on", "effective_on", "action"])
+        w.writerows(rows)
+
+
 def pull_federal_register():
     rows = []
     this_year = datetime.date.today().year
@@ -193,29 +160,139 @@ def pull_federal_register():
         n, pages = 0, 0
         try:
             while url and pages < 10:
-                page_rows, url, count = parse_fr_page(fetch(url))
+                page_rows, url, count = parse_fr_page(fetch(url, UA_NAMED_FIRST))
                 rows += page_rows; n += len(page_rows); pages += 1
-                time.sleep(0.5)
+                time.sleep(0.4)
             log("Federal Register %d: %d CMS rules and proposed rules" % (yr, n))
         except Exception as e:
             log("Federal Register %d FAILED: %s" % (yr, e))
-    with open(os.path.join(OUT, "federal_register_cms_rules.csv"), "w", newline="", encoding="utf-8") as f:
+        write_fr(rows)
+    log("Federal Register total: %d rows" % len(rows))
+
+
+# ----------------------------------------------------------------------------- CDC flu
+def parse_fluview(text):
+    j = json.loads(text)
+    rows = []
+    for e in j.get("epidata") or []:
+        rows.append((e.get("epiweek"), e.get("wili"), e.get("ili"), e.get("num_ili"), e.get("num_patients"), e.get("release_date")))
+    return j.get("result"), j.get("message"), rows
+
+
+def pull_flu():
+    this_year = datetime.date.today().year
+    url = "https://api.delphi.cmu.edu/epidata/fluview/?" + urllib.parse.urlencode(
+        {"regions": "nat", "epiweeks": "%d01-%d53" % (START_YEAR, this_year)})
+    try:
+        result, message, rows = parse_fluview(fetch(url, UA_NAMED_FIRST))
+        with open(os.path.join(OUT, "cdc_ili_national_weekly.csv"), "w", newline="") as f:
+            w = csv.writer(f)
+            w.writerow(["epiweek", "weighted_ili_pct", "ili_pct", "ili_visits", "total_visits", "release_date"])
+            w.writerows(rows)
+        log("CDC ILI: %d weeks (api result %s, %s)" % (len(rows), result, message))
+    except Exception as e:
+        log("CDC ILI FAILED: %s" % e)
+
+
+# ----------------------------------------------------------------------------- FRED
+def parse_fred_csv(text, series_id):
+    rows = list(csv.reader(text.strip().splitlines()))
+    if len(rows) < 2 or len(rows[0]) < 2:
+        raise ValueError("answer was not a data file")
+    if rows[0][1].strip().upper() != series_id.upper():
+        raise ValueError("unexpected header %r" % rows[0])
+    out = []
+    for r in rows[1:]:
+        if len(r) < 2:
+            continue
+        d, v = r[0].strip(), r[1].strip()
+        if v in ("", "."):
+            continue
+        try:
+            out.append((d, float(v)))
+        except ValueError:
+            continue
+    return out
+
+
+def parse_fred_api(text):
+    j = json.loads(text)
+    out = []
+    for o in j.get("observations") or []:
+        v = (o.get("value") or "").strip()
+        if v in ("", "."):
+            continue
+        try:
+            out.append((o.get("date"), float(v)))
+        except ValueError:
+            continue
+    return out
+
+
+def fred_observations(sid, key):
+    if key:
+        url = "https://api.stlouisfed.org/fred/series/observations?" + urllib.parse.urlencode(
+            {"series_id": sid, "api_key": key, "file_type": "json", "observation_start": "%d-01-01" % START_YEAR})
+        return parse_fred_api(fetch(url, UA_DEFAULT_FIRST))
+    url = "https://fred.stlouisfed.org/graph/fredgraph.csv?" + urllib.parse.urlencode(
+        {"id": sid, "cosd": "%d-01-01" % START_YEAR})
+    return parse_fred_csv(fetch(url, UA_DEFAULT_FIRST), sid)
+
+
+def write_fred_status(status):
+    with open(os.path.join(OUT, "fred_series_status.csv"), "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["publication_date", "type", "payment_system", "title", "document_number", "url", "comments_close_on", "effective_on", "action"])
-        w.writerows(rows)
+        w.writerow(["series_id", "description", "group", "status", "observations", "first_date", "last_date"])
+        w.writerows(status)
+
+
+def pull_fred():
+    key = (os.environ.get("FRED_API_KEY") or "").strip()
+    log("FRED: using %s" % ("the official API with your key" if key else "the public download with no key"))
+    started = time.time()
+    status, ok, streak = [], 0, 0
+    long_path = os.path.join(OUT, "fred_series_long.csv")
+    with open(long_path, "w", newline="") as f:
+        csv.writer(f).writerow(["series_id", "date", "value"])
+    for i, (sid, desc, grp) in enumerate(FRED_SERIES):
+        if ok == 0 and streak >= 3:
+            log("FRED: three straight failures and nothing received, so the remaining series are skipped. "
+                "Add a FRED_API_KEY secret as described in the how-to file and run again.")
+            for sid2, desc2, grp2 in FRED_SERIES[i:]:
+                status.append((sid2, desc2, grp2, "SKIPPED after repeated failures", 0, "", ""))
+            break
+        if time.time() - started > FRED_BUDGET:
+            log("FRED: time budget used, remaining series skipped.")
+            for sid2, desc2, grp2 in FRED_SERIES[i:]:
+                status.append((sid2, desc2, grp2, "SKIPPED, time budget", 0, "", ""))
+            break
+        try:
+            obs = fred_observations(sid, key)
+            with open(long_path, "a", newline="") as f:
+                csv.writer(f).writerows([(sid, d, v) for d, v in obs])
+            status.append((sid, desc, grp, "ok", len(obs), obs[0][0] if obs else "", obs[-1][0] if obs else ""))
+            ok += 1; streak = 0
+            log("FRED %s: %d observations" % (sid, len(obs)))
+        except Exception as e:
+            streak += 1
+            status.append((sid, desc, grp, "FAILED: %s" % e, 0, "", ""))
+            log("FRED %s FAILED: %s" % (sid, e))
+        write_fred_status(status)
+        time.sleep(0.5)
+    write_fred_status(status)
+    log("FRED total: %d of %d series received" % (ok, len(FRED_SERIES)))
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    log("Start. Pulling from %d." % START_YEAR)
-    for name, fn in (("FRED", pull_fred), ("CDC ILI", pull_flu), ("Federal Register", pull_federal_register)):
+    open(os.path.join(OUT, "run_log.txt"), "w").close()
+    log("Start, version 2. Pulling from %d." % START_YEAR)
+    for name, fn in (("Federal Register", pull_federal_register), ("CDC ILI", pull_flu), ("FRED", pull_fred)):
         try:
             fn()
         except Exception as e:
             log("%s block FAILED: %s" % (name, e))
-    log("Done.")
-    with open(os.path.join(OUT, "run_log.txt"), "w") as f:
-        f.write("\n".join(LOG) + "\n")
+    log("Done in %d seconds." % int(time.time() - T0))
     return 0
 
 
