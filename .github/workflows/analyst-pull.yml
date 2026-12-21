@@ -1,0 +1,50 @@
+name: Analyst pull
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 11 * * 1"
+
+permissions:
+  contents: write
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install the Yahoo library
+        continue-on-error: true
+        run: pip install yfinance curl_cffi lxml
+
+      - name: Run the analyst pull
+        run: python pull_analysts.py
+
+      - name: Save the output files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: analysts
+          path: output/
+          if-no-files-found: warn
+
+      - name: Keep a dated copy of the snapshot in the repository
+        if: always()
+        continue-on-error: true
+        run: |
+          day=$(date -u +%Y-%m-%d)
+          mkdir -p "snapshots/$day"
+          cp output/snapshot_*.csv "snapshots/$day/" 2>/dev/null || true
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add snapshots
+          git commit -m "Analyst snapshot $day" || echo "nothing to commit"
+          git push || echo "push skipped"
