@@ -1,0 +1,50 @@
+name: Batch of five pulls
+
+on:
+  workflow_dispatch:
+
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [filings, wiki, trials, nih, nursing]
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run one part of the batch
+        run: python pull_batch.py ${{ matrix.part }}
+
+      - name: Save the output files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: batch-${{ matrix.part }}
+          path: output/
+          if-no-files-found: warn
+
+  collect:
+    needs: pull
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gather the five sets of files
+        uses: actions/download-artifact@v4
+        with:
+          path: all
+          pattern: batch-*
+
+      - name: Save them as one download
+        uses: actions/upload-artifact@v4
+        with:
+          name: batch-all
+          path: all/
+          if-no-files-found: warn
