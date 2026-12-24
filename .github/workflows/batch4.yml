@@ -1,0 +1,22 @@
+name: Batch 4 pulls (company events, payor mix, customer concentration)
+on:
+  workflow_dispatch:
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas
+      - run: python pull_batch4.py
+        env:
+          SEC_USER_AGENT: "Parkman Healthcare Partners research jtrunz@parkmanhp.com"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batch4-data
+          path: out/
+          if-no-files-found: warn
