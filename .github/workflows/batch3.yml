@@ -1,0 +1,58 @@
+name: Batch 3 pulls (insider times, shares, release lines, FEMA, CDC, drug costs, Medicaid)
+on:
+  workflow_dispatch:
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install requests pandas
+      - run: python pull_batch3.py
+        env:
+          SEC_USER_AGENT: "Parkman Healthcare Partners research jtrunz@parkmanhp.com"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batch3-data
+          path: out/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batch3-release-1
+          path: out_rel_1/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batch3-release-2
+          path: out_rel_2/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batch3-release-3
+          path: out_rel_3/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batch3-release-4
+          path: out_rel_4/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batch3-release-5
+          path: out_rel_5/
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: batch3-release-6
+          path: out_rel_6/
+          if-no-files-found: ignore
